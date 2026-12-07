@@ -28,14 +28,10 @@ class MainWindow(QWidget):
             self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setMouseTracking(True)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        # Hero (big picture)
+        # The hero and the rows are stacked manually so the first row (the
+        # "Dock") overlaps the hero artwork, like the tvOS home screen.
         if cfg.hero.enabled:
             self.hero = Hero(cfg, self)
-            root.addWidget(self.hero, 0)
         else:
             self.hero = None
 
@@ -66,7 +62,6 @@ class MainWindow(QWidget):
         rows_layout.addStretch(1)
         self.rows_scroll.setWidget(container)
         self.rows_scroll.setWidgetResizable(True)
-        root.addWidget(self.rows_scroll, 1)
 
         self._row = -1
         self._col = -1
@@ -103,10 +98,14 @@ class MainWindow(QWidget):
         super().showEvent(event)
 
     def resizeEvent(self, event) -> None:
+        w, h = self.width(), self.height()
+        hero_h = max(220, int(h * self.cfg.hero.height_ratio)) if self.hero else 0
         if self.hero is not None:
-            self.hero.setFixedHeight(
-                max(220, int(self.height() * self.cfg.hero.height_ratio))
-            )
+            self.hero.setGeometry(0, 0, w, hero_h)
+            self.hero.lower()
+        overlap = min(self.cfg.hero.dock_overlap, hero_h) if self.hero else 0
+        rows_y = hero_h - overlap
+        self.rows_scroll.setGeometry(0, rows_y, w, h - rows_y)
         super().resizeEvent(event)
 
     def paintEvent(self, event) -> None:
@@ -160,6 +159,7 @@ class MainWindow(QWidget):
             self.set_logical(self._row + 1, self._col)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             item = self.cfg.rows[self._row].items[self._col]
+            self.tile_rows[self._row].tiles[self._col].press()
             self._activate_item(item)
         elif key == Qt.Key.Key_Escape:
             self._esc_pressed()

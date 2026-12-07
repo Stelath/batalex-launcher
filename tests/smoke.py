@@ -63,6 +63,21 @@ def main() -> int:
     QTest.keyClick(window, Qt.Key.Key_Up)
     check("Up moves to row 1", window._row == 0 and window._col == 0)
 
+    # -- pointer parallax + dock overlap --------------------------------- #
+    row = window.tile_rows[0]
+    row.pointer_at(20 + 2 * row.pitch + row._a.tile_width / 2 + 40, row.pad_y + 90)
+    check("pointer moves focus", row.current() == 2)
+    QTest.qWait(400)
+    check("parallax tilt applied", abs(row.tiles[2]._tilt_y) > 0.5)
+    row.pointer_leave()
+    QTest.qWait(500)
+    check("tilt relaxes", abs(row.tiles[2]._tilt_y) < 0.2)
+    check(
+        "dock overlaps hero artwork",
+        window.hero is not None and window.rows_scroll.y() < window.hero.height(),
+    )
+    window.set_logical(0, 0)
+
     # -- launch + restore ------------------------------------------------- #
     # Use the fullscreen hide() path: the offscreen platform cannot minimize.
     window._fullscreen = True

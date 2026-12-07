@@ -63,19 +63,23 @@ class AppRow:
 
 @dataclass
 class Appearance:
-    background: str = "#0b0b10"
+    background: str = "#000000"
     text: str = "#f5f5f7"
-    text_dim: str = "#9a9aa3"
+    text_dim: str = "#b9b9c0"
     accent: str = "#2997ff"
     font_family: str = ""  # empty = auto-pick
+    # tvOS metrics: unfocused 300x180, focused 370x222 (zoom 1.2333).
     tile_width: int = 300
-    tile_height: int = 170
-    tile_radius: int = 26
-    focus_zoom: float = 1.08
-    row_label_size: int = 24
-    tile_label_size: int = 19
-    row_spacing: int = 30
-    side_margin: int = 46
+    tile_height: int = 180
+    tile_gap: int = 60
+    tile_radius: int = 26  # only used when corner_style = rounded
+    corner_style: str = "squircle"  # squircle (tvOS) | rounded
+    focus_zoom: float = 1.2333
+    focus_tilt: float = 5.0  # max parallax tilt, degrees
+    row_label_size: int = 30
+    tile_label_size: int = 25
+    row_spacing: int = 34
+    side_margin: int = 90
 
 
 @dataclass
@@ -85,7 +89,10 @@ class HeroConfig:
     ``cycle_seconds``."""
 
     enabled: bool = True
-    height_ratio: float = 0.52
+    height_ratio: float = 0.66
+    # How far the app rows overlap the bottom of the hero (the tvOS Dock
+    # sits on top of the full-screen Top Shelf artwork).
+    dock_overlap: int = 210
     cycle_seconds: float = 60.0
     show_clock: bool = True
     media_dirs: list[Path] = field(default_factory=list)  # empty = use screensaver dirs
@@ -176,7 +183,13 @@ def resolve_config_path() -> Path:
         return USER_CONFIG
     if BUNDLED_CONFIG.is_file():
         USER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(BUNDLED_CONFIG, USER_CONFIG)
+        # Relative asset paths in the bundled config must be rewritten to
+        # absolute ones: the user's copy resolves paths against its own dir.
+        assets_dir = (BUNDLED_CONFIG.parent.parent / "assets").resolve()
+        text = BUNDLED_CONFIG.read_text(encoding="utf-8").replace(
+            "../assets/", str(assets_dir) + "/"
+        )
+        USER_CONFIG.write_text(text, encoding="utf-8")
         print(f"[batalex-launcher] created default config at {USER_CONFIG}")
         return USER_CONFIG
     raise ConfigError(
@@ -193,8 +206,10 @@ def _parse_appearance(raw: object) -> Appearance:
                 setattr(appearance, key, raw[key])
     appearance.tile_width = int(appearance.tile_width)
     appearance.tile_height = int(appearance.tile_height)
+    appearance.tile_gap = int(appearance.tile_gap)
     appearance.tile_radius = int(appearance.tile_radius)
     appearance.focus_zoom = float(appearance.focus_zoom)
+    appearance.focus_tilt = float(appearance.focus_tilt)
     appearance.row_label_size = int(appearance.row_label_size)
     appearance.tile_label_size = int(appearance.tile_label_size)
     appearance.row_spacing = int(appearance.row_spacing)

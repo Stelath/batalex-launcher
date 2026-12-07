@@ -28,17 +28,18 @@ class MediaLibrary:
 
     # ------------------------------------------------------------------ #
     def scan(self) -> None:
+        import os
+
         items: list[Path] = []
         for d in self._dirs:
             if d.is_dir():
-                try:
-                    items.extend(
-                        p
-                        for p in sorted(d.rglob("*"))
-                        if p.is_file() and p.suffix.lower() in self._all_exts
-                    )
-                except OSError:
-                    continue
+                for root, dirs, files in os.walk(d):
+                    # Skip hidden dirs (.Spotlight-V100, .fseventsd, ...).
+                    dirs[:] = [x for x in dirs if not x.startswith(".")]
+                    for name in files:
+                        p = Path(root) / name
+                        if p.suffix.lower() in self._all_exts:
+                            items.append(p)
             elif d.is_file() and d.suffix.lower() in self._all_exts:
                 items.append(d)
         if self.shuffle:

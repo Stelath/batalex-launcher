@@ -1,11 +1,37 @@
-"""Apple TV style widgets: focusable tiles and horizontally scrolling rows."""
+"""Apple TV style widgets: parallax tiles and horizontally scrolling rows.
+
+Reference metrics (Apple HIG / tvOS icon specs):
+  * unfocused icon 300x180 (5:3), focused 370x222  -> focus zoom ~1.233
+  * continuous ("squircle") corners, subtle top gloss
+  * 90pt side safe-area margins at 1080p
+  * focus = scale spring + soft shadow + pointer parallax tilt
+"""
 from __future__ import annotations
 
-from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+import math
+
+from PySide6.QtCore import (
+    Property,
+    QEasingCurve,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTransform,
+)
 from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
-    QHBoxLayout,
     QLabel,
     QScrollArea,
     QVBoxLayout,
@@ -21,9 +47,9 @@ def pick_font_family() -> str:
 
     families = set(QFontDatabase.families())
     for want in (
-        "Inter",
         "SF Pro Display",
         "SF Pro Text",
+        "Inter",
         "Noto Sans",
         "Ubuntu",
         "Cantarell",
@@ -43,37 +69,60 @@ def cover_source(pm: QPixmap, target: QRectF) -> QRectF:
     return QRectF((sw - dw) / 2.0, (sh - dh) / 2.0, dw, dh)
 
 
+def squircle_path(rect: QRectF, exponent: float = 4.6, segments: int = 96) -> QPainterPath:
+    """Continuous-corner ("squircle") path, like tvOS icon masks."""
+    a, b = rect.width() / 2.0, rect.height() / 2.0
+    cx, cy = rect.center().x(), rect.center().y()
+    power = 2.0 / exponent
+    path = QPainterPath()
+    for i in range(segments + 1):
+        t = 2.0 * math.pi * i / segments
+        ct, st = math.cos(t), math.sin(t)
+        x = a * math.copysign(abs(ct) ** power, ct)
+        y = b * math.copysign(abs(st) ** power, st)
+        if i == 0:
+            path.moveTo(cx + x, cy + y)
+        else:
+            path.lineTo(cx + x, cy + y)
+    path.closeSubpath()
+    return path
+
+
 class Tile(QWidget):
-    """One app: a rounded-rectangle icon image with a label underneath.
+    """One app: a squircle-rectangular icon with a label underneath.
 
-    The widget is intentionally larger than the visible rectangle so the
-    focus zoom and drop shadow can overflow the image without being clipped
-    by the layout.
+    The widget is larger than the visible icon so the focus zoom, parallax
+    tilt and drop shadow can overflow without being clipped; rows position
+    tiles so these transparent margins overlap (as on tvOS). Mouse events
+    are handled by the row, not the tile.
     """
-
-    hovered = Signal(object)
-    pressed = Signal(object)
 
     def __init__(self, item: AppItem, appearance: Appearance, parent: QWidget | None = None):
         super().__init__(parent)
         self.item = item
         self._a = appearance
         z = appearance.focus_zoom
-        self._pad_x = appearance.tile_width * (z - 1) / 2.0 + 8
-        self._pad_y = appearance.tile_height * (z - 1) / 2.0 + 8
-        self._label_h = 38
-        self._zoom = 1.0
-        self._focused = False
+        self.pad_x = appearance.tile_width * (z - 1) / 2.0 + 14
+        self.pad_y = appearance.tile_height * (z - 1) / 2.0 + 14
+        self.label_h = 40
         self.setFixedSize(
-            int(appearance.tile_width + 2 * self._pad_x),
-            int(appearance.tile_height + 2 * self._pad_y + self._label_h),
+            int(appearance.tile_width + 2 * self.pad_x),
+            int(appearance.tile_height + 2 * self.pad_y + self.label_h),
         )
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        self._zoom = 1.0
+        self._press = 1.0
+        self._focused = False
+        self._tilt_x = 0.0  # current, degrees (around X axis: up/down)
+        self._tilt_y = 0.0  # current, degrees (around Y axis: left/right)
+        self._tilt_tx = 0.0  # targets
+        self._tilt_ty = 0.0
 
         self._shadow = QGraphicsDropShadowEffect(self)
-        self._shadow.setOffset(0, 10)
-        self._shadow.setBlurRadius(24)
-        self._shadow.setColor(QColor(0, 0, 0, 120))
+        self._shadow.setOffset(0, 8)
+        self._shadow.setBlurRadius(22)
+        self._shadow.setColor(QColor(0, 0, 0, 140))
         self.setGraphicsEffect(self._shadow)
 
         self._pixmap: QPixmap | None = None
@@ -83,11 +132,19 @@ class Tile(QWidget):
                 self._pixmap = pm
 
         self._zoom_anim = QPropertyAnimation(self, b"zoom", self)
-        self._zoom_anim.setDuration(180)
-        self._zoom_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._zoom_anim.setDuration(230)
+        self._zoom_anim.setEasingCurve(self._spring_curve())
         self._shadow_anim = QPropertyAnimation(self._shadow, b"blurRadius", self)
-        self._shadow_anim.setDuration(180)
+        self._shadow_anim.setDuration(230)
         self._shadow_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        self._press_anim = QPropertyAnimation(self, b"pressScale", self)
+        self._press_anim.setDuration(110)
+        self._press_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        self._tilt_timer = QTimer(self)
+        self._tilt_timer.setInterval(16)
+        self._tilt_timer.timeout.connect(self._ease_tilt)
 
     # -------------------------------------------------------------- #
     def getZoom(self) -> float:
@@ -99,6 +156,21 @@ class Tile(QWidget):
 
     zoom = Property(float, getZoom, setZoom)
 
+    def getPressScale(self) -> float:
+        return self._press
+
+    def setPressScale(self, value: float) -> None:
+        self._press = value
+        self.update()
+
+    pressScale = Property(float, getPressScale, setPressScale)
+
+    @staticmethod
+    def _spring_curve() -> QEasingCurve:
+        curve = QEasingCurve(QEasingCurve.Type.OutBack)
+        curve.setOvershoot(0.9)
+        return curve
+
     # -------------------------------------------------------------- #
     def set_focused(self, focused: bool) -> None:
         if self._focused == focused:
@@ -107,25 +179,75 @@ class Tile(QWidget):
         self._zoom_anim.stop()
         self._zoom_anim.setStartValue(self._zoom)
         self._zoom_anim.setEndValue(self._a.focus_zoom if focused else 1.0)
+        # Springy pop on focus, plain ease on release.
+        self._zoom_anim.setEasingCurve(
+            self._spring_curve() if focused else QEasingCurve(QEasingCurve.Type.OutCubic)
+        )
         self._zoom_anim.start()
         self._shadow_anim.stop()
         self._shadow_anim.setStartValue(self._shadow.blurRadius())
-        self._shadow_anim.setEndValue(54.0 if focused else 24.0)
+        self._shadow_anim.setEndValue(60.0 if focused else 22.0)
         self._shadow_anim.start()
-        color = QColor(self._a.accent if focused else QColor(0, 0, 0))
-        color.setAlpha(110 if focused else 120)
-        self._shadow.setColor(color)
+        self._shadow.setOffset(0, 22 if focused else 8)
+        # tvOS focus is scale + soft black shadow (no colored glow).
+        self._shadow.setColor(QColor(0, 0, 0, 175 if focused else 140))
+        if not focused:
+            self.set_tilt(0.0, 0.0)
+        if focused:
+            self.raise_()
         self.update()
 
-    def image_rect(self) -> QRectF:
-        z = self._zoom
-        tw, th = self._a.tile_width, self._a.tile_height
-        cx = self.width() / 2.0
-        cy = self._pad_y + th / 2.0
-        w, h = tw * z, th * z
-        return QRectF(cx - w / 2.0, cy - h / 2.0, w, h)
+    def set_tilt(self, tx: float, ty: float) -> None:
+        """Target tilt in degrees; eased towards at 60 Hz."""
+        self._tilt_tx = max(-1.0, min(1.0, tx)) * self._a.focus_tilt
+        self._tilt_ty = max(-1.0, min(1.0, ty)) * self._a.focus_tilt
+        if not self._tilt_timer.isActive():
+            self._tilt_timer.start()
+
+    def _ease_tilt(self) -> None:
+        done = True
+        for cur, tgt, attr in (
+            (self._tilt_x, self._tilt_tx, "_tilt_x"),
+            (self._tilt_y, self._tilt_ty, "_tilt_y"),
+        ):
+            new = cur + (tgt - cur) * 0.22
+            if abs(tgt - new) > 0.015:
+                done = False
+            else:
+                new = tgt
+            setattr(self, attr, new)
+        self.update()
+        if done:
+            self._tilt_timer.stop()
+
+    def press(self) -> None:
+        self._press_anim.stop()
+        self._press_anim.setStartValue(self._press)
+        self._press_anim.setEndValue(0.94)
+        self._press_anim.start()
+        QTimer.singleShot(120, self._release)
+
+    def _release(self) -> None:
+        self._press_anim.stop()
+        self._press_anim.setStartValue(self._press)
+        self._press_anim.setEndValue(1.0)
+        self._press_anim.start()
 
     # -------------------------------------------------------------- #
+    def image_rect(self) -> QRectF:
+        tw, th = self._a.tile_width, self._a.tile_height
+        cx = self.width() / 2.0
+        cy = self.pad_y + th / 2.0
+        return QRectF(cx - tw / 2.0, cy - th / 2.0, tw, th)
+
+    def _shape(self, rect: QRectF) -> QPainterPath:
+        if self._a.corner_style == "squircle":
+            return squircle_path(rect)
+        path = QPainterPath()
+        r = self._a.tile_radius
+        path.addRoundedRect(rect, r, r)
+        return path
+
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -133,20 +255,33 @@ class Tile(QWidget):
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
 
         rect = self.image_rect()
-        radius = self._a.tile_radius * (self._zoom ** 0.6)
-        path = QPainterPath()
-        path.addRoundedRect(rect, radius, radius)
+        center = rect.center()
+        scale = self._zoom * self._press
 
+        # Apple TV parallax: rotate slightly around the icon center and let
+        # the artwork drift a little in the opposite direction.
+        p.translate(center)
+        transform = QTransform()
+        transform.rotate(self._tilt_y, Qt.Axis.YAxis)
+        transform.rotate(self._tilt_x, Qt.Axis.XAxis)
+        p.setTransform(transform, True)
+        p.scale(scale, scale)
+        p.translate(-center)
+
+        shape = self._shape(rect)
         if self._pixmap is not None:
-            p.setClipPath(path)
-            p.drawPixmap(rect, self._pixmap, cover_source(self._pixmap, rect))
+            p.setClipPath(shape)
+            drift_x = -self._tilt_y * 1.6
+            drift_y = self._tilt_x * 1.6
+            art = rect.adjusted(-10, -10, 10, 10)
+            art.translate(drift_x, drift_y)
+            p.drawPixmap(art, self._pixmap, cover_source(self._pixmap, art))
             p.setClipping(False)
         else:
-            # Placeholder: accent gradient with the app's initial letter.
             grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
             grad.setColorAt(0.0, QColor(self._a.accent))
             grad.setColorAt(1.0, QColor(self._a.background).lighter(175))
-            p.fillPath(path, grad)
+            p.fillPath(shape, grad)
             font = QFont(self._a.font_family)
             font.setPixelSize(int(rect.height() * 0.44))
             font.setWeight(QFont.Weight.DemiBold)
@@ -154,15 +289,23 @@ class Tile(QWidget):
             p.setPen(QColor(255, 255, 255, 215))
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.item.name[:1].upper())
 
-        if self._focused:
-            p.setPen(QPen(QColor(255, 255, 255, 72), 1.6))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPath(path)
+        # Gloss + hairline inner stroke (clipped to the squircle).
+        p.setClipPath(shape)
+        gloss = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        gloss.setColorAt(0.0, QColor(255, 255, 255, 26 if self._focused else 16))
+        gloss.setColorAt(0.45, QColor(255, 255, 255, 0))
+        p.fillRect(rect, gloss)
+        p.setClipping(False)
+        p.setPen(QPen(QColor(255, 255, 255, 34 if self._focused else 20), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(shape)
 
-        label_rect = QRectF(0.0, self.height() - self._label_h, self.width(), self._label_h)
+        p.resetTransform()
+
+        label_rect = QRectF(0.0, self.height() - self.label_h, self.width(), self.label_h)
         font = QFont(self._a.font_family)
         font.setPixelSize(self._a.tile_label_size)
-        font.setWeight(QFont.Weight.DemiBold if self._focused else QFont.Weight.Medium)
+        font.setWeight(QFont.Weight.DemiBold if self._focused else QFont.Weight.Normal)
         p.setFont(font)
         p.setPen(QColor(self._a.text if self._focused else self._a.text_dim))
         p.drawText(
@@ -172,15 +315,27 @@ class Tile(QWidget):
         )
         p.end()
 
-    # -------------------------------------------------------------- #
-    def enterEvent(self, event) -> None:
-        self.hovered.emit(self)
-        super().enterEvent(event)
+
+class _RowContainer(QWidget):
+    """Holds tiles at manual positions (overlapping transparent margins)
+    and translates pointer movement into row focus + parallax tilt."""
+
+    def __init__(self, row: "TileRow"):
+        super().__init__()
+        self._row = row
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def mouseMoveEvent(self, event) -> None:
+        self._row.pointer_at(event.position().x(), event.position().y())
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.pressed.emit(self)
-        super().mousePressEvent(event)
+            self._row.pointer_press(event.position().x())
+
+    def leaveEvent(self, event) -> None:
+        self._row.pointer_leave()
+        super().leaveEvent(event)
 
 
 class TileRow(QWidget):
@@ -201,7 +356,7 @@ class TileRow(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(appearance.side_margin, 0, appearance.side_margin, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(14 if title else 0)
 
         self.title_label = QLabel(title)
         title_font = QFont(appearance.font_family)
@@ -211,6 +366,7 @@ class TileRow(QWidget):
         self.title_label.setStyleSheet(
             f"color: {appearance.text}; background: transparent;"
         )
+        self.title_label.setVisible(bool(title))
         layout.addWidget(self.title_label)
 
         self.scroll = QScrollArea()
@@ -218,32 +374,39 @@ class TileRow(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll.setWidgetResizable(False)
+        self.scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.scroll.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
-        self.container = QWidget()
-        hbox = QHBoxLayout(self.container)
-        zoom_pad = appearance.tile_width * (appearance.focus_zoom - 1) / 2.0 + 8
-        hbox.setContentsMargins(int(zoom_pad), 2, int(zoom_pad), 14)
-        hbox.setSpacing(4)
-        for item in items:
-            tile = Tile(item, appearance)
-            tile.hovered.connect(self._on_hover)
-            tile.pressed.connect(self._on_press)
-            hbox.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
-            self.tiles.append(tile)
-        hbox.addStretch(1)
+        self.container = _RowContainer(self)
         self.scroll.setWidget(self.container)
-        self.scroll.setWidgetResizable(True)
-        tile_h = appearance.tile_height + 2 * (
-            appearance.tile_height * (appearance.focus_zoom - 1) / 2.0 + 8
-        ) + 38
-        self.scroll.setFixedHeight(int(tile_h) + 16)
+
+        # Geometry: visual tiles are tile_w x tile_h with tile_gap between
+        # them; each tile widget carries transparent margins for zoom/shadow.
+        sample = Tile(items[0], appearance)
+        self.pad_x = sample.pad_x
+        self.pad_y = sample.pad_y
+        sample.deleteLater()
+        self.pitch = appearance.tile_width + appearance.tile_gap
+        tile_widget_w = appearance.tile_width + 2 * self.pad_x
+        tile_widget_h = appearance.tile_height + 2 * self.pad_y + 40
+
+        for i, item in enumerate(items):
+            tile = Tile(item, appearance, self.container)
+            tile.move(int(i * self.pitch - self.pad_x + 20), 0)
+            tile.show()
+            self.tiles.append(tile)
+
+        content_w = int((len(items) - 1) * self.pitch + appearance.tile_width + 2 * self.pad_x + 40)
+        self.container.setFixedSize(content_w, int(tile_widget_h) + 16)
+        self.scroll.setFixedHeight(int(tile_widget_h) + 16)
         layout.addWidget(self.scroll)
 
         self._current = 0
         self._scroll_anim = QPropertyAnimation(
             self.scroll.horizontalScrollBar(), b"value", self
         )
-        self._scroll_anim.setDuration(250)
+        self._scroll_anim.setDuration(260)
         self._scroll_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
     # -------------------------------------------------------------- #
@@ -265,8 +428,7 @@ class TileRow(QWidget):
         self._scroll_to(index, animate)
 
     def _scroll_to(self, index: int, animate: bool) -> None:
-        tile = self.tiles[index]
-        target = tile.x() + tile.width() / 2.0 - self.scroll.viewport().width() / 2.0
+        target = index * self.pitch + self._a.tile_width / 2.0 + 20 - self.scroll.viewport().width() / 2.0
         bar = self.scroll.horizontalScrollBar()
         target = max(bar.minimum(), min(int(target), bar.maximum()))
         self._scroll_anim.stop()
@@ -277,14 +439,34 @@ class TileRow(QWidget):
         self._scroll_anim.setEndValue(target)
         self._scroll_anim.start()
 
-    def _on_hover(self, tile: Tile) -> None:
-        if tile in self.tiles:
-            self.set_current(self.tiles.index(tile))
+    # -------------------------------------------------------------- #
+    def _index_at(self, x: float) -> int:
+        idx = int(round((x - 20 - self._a.tile_width / 2.0) / self.pitch))
+        return max(0, min(idx, len(self.tiles) - 1))
 
-    def _on_press(self, tile: Tile) -> None:
-        if tile in self.tiles:
-            self.set_current(self.tiles.index(tile))
-            self.activated.emit(self._current)
+    def pointer_at(self, x: float, y: float) -> None:
+        if not self.tiles:
+            return
+        idx = self._index_at(x)
+        self.set_current(idx)
+        # Parallax: tilt the focused tile towards the pointer.
+        tile = self.tiles[idx]
+        center_x = idx * self.pitch + 20 + self._a.tile_width / 2.0
+        rel_x = (x - center_x) / (self._a.tile_width / 2.0)
+        rel_y = (y - (self.pad_y + self._a.tile_height / 2.0)) / (self._a.tile_height / 2.0)
+        tile.set_tilt(-rel_y, rel_x)
+
+    def pointer_press(self, x: float) -> None:
+        if not self.tiles:
+            return
+        idx = self._index_at(x)
+        self.set_current(idx)
+        self.tiles[idx].press()
+        self.activated.emit(idx)
+
+    def pointer_leave(self) -> None:
+        if self.tiles:
+            self.tiles[self._current].set_tilt(0.0, 0.0)
 
     def wheelEvent(self, event) -> None:
         bar = self.scroll.horizontalScrollBar()

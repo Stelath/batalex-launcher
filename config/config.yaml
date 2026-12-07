@@ -28,22 +28,26 @@ launcher:
 # Looks
 # ---------------------------------------------------------------------------
 appearance:
-  background: "#0b0b10"
+  background: "#000000"
   text: "#f5f5f7"
-  text_dim: "#9a9aa3"
+  text_dim: "#b9b9c0"
   accent: "#2997ff"
   # Leave empty to auto-pick the best installed sans-serif font.
   font_family: ""
-  # App icons are rectangular images (16:9 recommended, >= 640x360) that are
-  # drawn as rounded rectangles.
+  # tvOS metrics: icons are 300x180 (5:3) unfocused and 370x222 focused.
+  # App icons are rectangular images (5:3 recommended, >= 600x360) drawn
+  # with continuous "squircle" corners.
   tile_width: 300
-  tile_height: 170
-  tile_radius: 26
-  focus_zoom: 1.08
-  row_label_size: 24
-  tile_label_size: 19
-  row_spacing: 30
-  side_margin: 46
+  tile_height: 180
+  tile_gap: 60
+  corner_style: squircle   # squircle (tvOS) | rounded
+  tile_radius: 26          # only for corner_style: rounded
+  focus_zoom: 1.2333       # tvOS focus pop (370/300)
+  focus_tilt: 5.0          # pointer parallax tilt, degrees (0 disables)
+  row_label_size: 30
+  tile_label_size: 25
+  row_spacing: 34
+  side_margin: 90          # tvOS safe-area margin at 1080p
 
 # ---------------------------------------------------------------------------
 # The big picture (hero) at the top of the home screen. It uses the
@@ -52,7 +56,10 @@ appearance:
 hero:
   enabled: true
   # Fraction of window height used by the hero.
-  height_ratio: 0.52
+  height_ratio: 0.66
+  # The app rows overlap the bottom of the hero by this many pixels, so the
+  # first row sits on the artwork like the tvOS Dock.
+  dock_overlap: 210
   cycle_seconds: 60
   show_clock: true
 
@@ -80,9 +87,10 @@ media:
 # ---------------------------------------------------------------------------
 # App rows. Each app needs a rectangular image (icon). `command` is any shell
 # command or script. Built-in `action` values: desktop, exit, screensaver.
+# Give a row `title: ""` to hide its label (like the tvOS Dock).
 # ---------------------------------------------------------------------------
 rows:
-  - title: Apps
+  - title: ""
     items:
       - name: Terminal
         icon: "../assets/icons/terminal.png"

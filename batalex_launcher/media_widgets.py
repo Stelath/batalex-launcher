@@ -19,7 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLabel, QVBoxLayout, QWidget
 
 from .config import Appearance
 from .media import MediaLibrary
@@ -364,14 +364,15 @@ class BigClock(QWidget):
         time_font.setPixelSize(100)
         self.time_label.setFont(time_font)
         self.time_label.setStyleSheet("color: rgba(245,245,247,235); background: transparent;")
+        self._text_shadow(self.time_label)
         layout.addWidget(self.time_label)
-
         self.date_label = QLabel()
         date_font = QFont()
         date_font.setWeight(QFont.Weight.Medium)
         date_font.setPixelSize(30)
         self.date_label.setFont(date_font)
-        self.date_label.setStyleSheet("color: rgba(245,245,247,160); background: transparent;")
+        self.date_label.setStyleSheet("color: rgba(245,245,247,170); background: transparent;")
+        self._text_shadow(self.date_label)
         layout.addWidget(self.date_label)
 
         self._timer = QTimer(self)
@@ -387,6 +388,15 @@ class BigClock(QWidget):
         f2.setPixelSize(max(18, int(px * 0.3)))
         self.date_label.setFont(f2)
         self.adjustSize()
+
+    @staticmethod
+    def _text_shadow(label: QLabel) -> None:
+        # Keeps white text readable over bright photos.
+        shadow = QGraphicsDropShadowEffect(label)
+        shadow.setBlurRadius(16)
+        shadow.setOffset(0, 2)
+        shadow.setColor(QColor(0, 0, 0, 200))
+        label.setGraphicsEffect(shadow)
 
     def _tick(self) -> None:
         now = datetime.now()

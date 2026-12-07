@@ -1,11 +1,11 @@
 # batalex-launcher
 
 An Apple TV-style application launcher for Linux (and anything else Qt runs on):
-fullscreen rows of rounded-rectangle app tiles under a big cinematic hero
-picture, with a shuffle screensaver that kicks in when you're not using it.
+fullscreen rows of squircle app tiles under a big cinematic hero picture, with
+a shuffle screensaver that kicks in when you're not using it.
 
 Inspired by [flex-launcher](https://github.com/complexlogic/flex-launcher),
-reimagined with a tvOS look and more polish.
+reimagined with the tvOS look *and* motion.
 
 | Home screen | Screensaver |
 | --- | --- |
@@ -13,20 +13,26 @@ reimagined with a tvOS look and more polish.
 
 ## Features
 
-- **Apple TV look** — full-bleed *hero* picture up top, rows of rounded
-  rectangle app tiles below, focus zoom + glow, smooth scrolling, dark theme.
+- **Authentic tvOS look** — full-screen *hero* artwork with the first app row
+  overlapping it like the tvOS Dock, continuous-corner ("squircle") tiles,
+  subtle gloss, dark background, big typography.
+- **Authentic tvOS motion** — focus pops icons from 300×180 to 370×222
+  (Apple's own metrics, ~1.23×) with a spring curve, a soft black shadow,
+  and **pointer parallax tilt**: the focused tile rotates gently towards the
+  pointer while its artwork drifts the other way. Tiles also compress when
+  pressed, and rows scroll with eased animations.
 - **Fully configurable** — one YAML file: your rows, your apps, your colors,
   your timers. Apps launch *any* shell command or script.
 - **Screensaver** — after 1 minute 30 seconds of no input (configurable), a
-  fullscreen screensaver shuffles through a folder of your photos and videos,
+  fullscreen screensaver shuffles through folders of your photos and videos,
   showing each for a minute (configurable). Photos get a slow Ken Burns
   pan/zoom; videos play muted. Any key press, click or mouse movement returns
-  to the launcher. A big clock is shown too.
+  to the launcher. A big shadowed clock stays readable over bright photos.
 - **Big picture = screensaver library** — the hero on the home screen pulls
   from the same media folders and crossfades on the same cycle.
-- **Rectangular app icons** — every app has a wide rectangular image, drawn as
-  a rounded rectangle. Ships with generated demo icons; missing icons fall
-  back to a generated initial tile.
+- **Rectangular app icons** — every app has a wide rectangular image (5:3,
+  like tvOS), masked with squircle corners. Ships with generated demo icons;
+  missing icons fall back to a generated initial tile.
 - **Desktop & Exit tiles** — built-in actions to drop back to the desktop
   (minimizes the launcher and can run a "show desktop" command) or quit the
   launcher entirely. `Esc` quits too (configurable).
@@ -35,14 +41,25 @@ reimagined with a tvOS look and more polish.
 - **TV-friendly** — hides the mouse cursor after a few seconds, works with
   keyboard, mouse, and remotes that send keystrokes.
 
+### tvOS references used
+
+- App icon metrics: unfocused **300×180**, focused **370×222** (5:3),
+  system-applied continuous corner mask
+  ([Apple tvOS icon specs](https://learn.microsoft.com/en-us/previous-versions/xamarin/ios/tvos/app-fundamentals/icons-images)).
+- Layout: **90pt** side / **60pt** top-bottom safe areas at 1080p; full-screen
+  Top Shelf artwork behind the Dock
+  ([WWDC19 "Mastering the Living Room with tvOS"](https://developer.apple.com/videos/play/wwdc2019/211/),
+  [Apple HIG — Top Shelf](https://developer.apple.com/design/human-interface-guidelines/top-shelf)).
+- Focus & parallax: `UIInterpolatingMotionEffect`-style tilt/shift
+  ([Creating Focus Effects in tvOS](https://devsign.co/notes/custom-focus-effects-in-tvos),
+  [Creating Layered Images](https://developer.apple.com/library/archive/documentation/General/Conceptual/AppleTV_PG/CreatingParallaxArtwork.html)).
+
 ## Requirements
 
 - Python 3.10+
 - [PySide6](https://doc.qt.io/qtforpython/) (Qt for Python) and PyYAML — see
-  `requirements.txt`
-- For **video** screensavers, Qt Multimedia needs a backend. On Debian/Ubuntu:
-  `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-  gstreamer1.0-libav` (photos need nothing extra).
+  `requirements.txt`. Qt Multimedia ships with its own **FFmpeg** backend, so
+  photos *and* videos work without installing anything else.
 
 ## Quick start
 
@@ -60,14 +77,15 @@ python -m batalex_launcher --windowed   # handy for development
 ```
 
 On first run the bundled `config/config.yaml` is copied to
-`~/.config/batalex-launcher/config.yaml` — **edit that file** to add your own
-apps, then restart the launcher.
+`~/.config/batalex-launcher/config.yaml` (asset paths are rewritten to
+absolute ones) — **edit that file** to add your own apps, then restart the
+launcher.
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| Arrow keys / mouse hover | Move focus |
+| Arrow keys / mouse hover | Move focus (hover also tilts the focused tile) |
 | Enter / Space / left click | Launch the focused app |
 | Mouse wheel | Scroll a row horizontally |
 | Any input on the screensaver | Back to the launcher |
@@ -89,13 +107,21 @@ launcher:
   esc_action: exit            # exit | desktop | none
 
 appearance:
-  background: "#0b0b10"
+  background: "#000000"
   text: "#f5f5f7"
   accent: "#2997ff"
-  tile_width: 300             # app tiles are rectangles...
-  tile_height: 170            # ...16:9-ish by default
-  tile_radius: 26             # corner roundness
-  focus_zoom: 1.08            # Apple TV focus pop
+  tile_width: 300             # tvOS: 300x180 unfocused...
+  tile_height: 180
+  tile_gap: 60
+  corner_style: squircle      # squircle (tvOS) | rounded
+  focus_zoom: 1.2333          # ...370x222 focused
+  focus_tilt: 5.0             # pointer parallax, degrees (0 disables)
+  side_margin: 90             # tvOS safe-area margin
+
+hero:
+  height_ratio: 0.66          # big picture height (fraction of window)
+  dock_overlap: 210           # rows overlap the hero, like the tvOS Dock
+  cycle_seconds: 60
 
 screensaver:
   enabled: true
@@ -103,12 +129,12 @@ screensaver:
   shuffle: true
   show_clock: true
   clock_24h: true
-  media_dirs:                 # folders scanned recursively
-    - "../assets/screensaver" # (this one is relative to the config file)
+  media_dirs:                 # folders scanned recursively (hidden dirs skipped)
     - "~/Pictures/screensaver"
+    - "/run/media/you/My USB" # e.g. a USB drive full of photos/videos
 
 rows:
-  - title: Apps
+  - title: ""                 # empty title = no label, like the Dock
     items:
       - name: Firefox
         icon: "~/.local/share/batalex-launcher/icons/firefox.png"
@@ -130,8 +156,8 @@ Each item needs a `name` and either a `command` or an `action`:
 - `action` — built-in behavior: `desktop` (minimize the launcher and
   optionally run `launcher.desktop_command`), `exit` (quit the launcher),
   `screensaver` (preview the screensaver immediately).
-- `icon` — path to a **rectangular image** (16:9 recommended, at least
-  640×360; PNG/JPEG/WebP). Relative paths resolve against the config file's
+- `icon` — path to a **rectangular image** (5:3 recommended, at least
+  600×360; PNG/JPEG/WebP). Relative paths resolve against the config file's
   directory; `~` and `$VARS` work. Missing/invalid icons render as a colored
   tile with the app's initial.
 
@@ -172,17 +198,19 @@ python -m batalex_launcher --screensaver-shot /tmp/saver.png
 
 Layout: `batalex_launcher/config.py` (YAML → dataclasses), `media.py` (media
 scanning), `media_widgets.py` (Ken Burns/crossfade/video/cyclers/clocks),
-`widgets.py` (tiles & rows), `hero.py`, `screensaver.py`, `mainwindow.py`,
-`__main__.py`.
+`widgets.py` (squircle/parallax tiles & rows), `hero.py`, `screensaver.py`,
+`mainwindow.py`, `__main__.py`.
 
 ## Troubleshooting
 
-- **Videos don't play in the screensaver** — install GStreamer plugins (see
-  Requirements). The launcher logs skipped videos and keeps cycling photos.
 - **Wayland quirks** — minimizing a fullscreen window is WM-dependent; the
   `desktop` action may need a `desktop_command` (e.g. `wmctrl -k on` on X11).
-- **Slow focus animations** — `appearance.focus_zoom` and the drop shadows are
-  the priciest bits; reduce the number of tiles per row on low-power devices.
+- **USB drives** — point `screensaver.media_dirs` at the mount point
+  (e.g. `/run/media/$USER/My USB`); every photo/video below it is picked up
+  recursively. Unplugging the drive just removes those items on the next
+  cycle.
+- **Slow focus animations** — reduce the number of tiles per row, or set
+  `appearance.focus_tilt: 0` and `corner_style: rounded` on low-power devices.
 
 ## License
 

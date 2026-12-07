@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ICONS_DIR = ROOT / "assets" / "icons"
 SCREENSAVER_DIR = ROOT / "assets" / "screensaver"
 
-ICON_W, ICON_H = 640, 360
+ICON_W, ICON_H = 640, 384  # tvOS 5:3 icon aspect
 
 
 def base_gradient(c1: str, c2: str, angle: float = 35.0) -> QLinearGradient:
